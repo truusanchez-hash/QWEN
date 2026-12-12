@@ -1,22 +1,52 @@
 """Configuración centralizada (todo por variables de entorno)."""
 import os
 
+
+def _f(name, default):
+    return float(os.getenv(name, str(default)))
+
+
+def _i(name, default):
+    return int(float(os.getenv(name, str(default))))
+
+
+def _l(name, default):
+    return [s.strip().upper() for s in os.getenv(name, default).split(",") if s.strip()]
+
+
+# --- Telegram ---
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
-COINGECKO_API_KEY = os.getenv("COINGECKO_API_KEY", "")
 
-MIN_GAIN_PERCENT = float(os.getenv("MIN_GAIN_PERCENT", "15.0"))
-MIN_MARKET_CAP = float(os.getenv("MIN_MARKET_CAP", "5000000"))
-MAX_LIQUIDITY_USD = float(os.getenv("MAX_LIQUIDITY_USD", "500000"))
-MAX_LIQUIDITY_RATIO = float(os.getenv("MAX_LIQUIDITY_RATIO", "0.05"))
-FUTURES_SPOT_RATIO_THRESHOLD = float(os.getenv("FUTURES_SPOT_RATIO_THRESHOLD", "3.0"))
-MAX_SELL_TAX_PERCENT = float(os.getenv("MAX_SELL_TAX_PERCENT", "10.0"))
+# --- Universo ---
+TOP_SYMBOLS = _i("TOP_SYMBOLS", 150)                 # nº de perpetuos a escanear (por volumen 24h)
+MIN_QUOTE_VOLUME_USD = _f("MIN_QUOTE_VOLUME_USD", 3_000_000)
+EXCLUDE_SYMBOLS = _l("EXCLUDE_SYMBOLS", "BTC-USDT,ETH-USDT,USDC-USDT")
+MAX_24H_CHANGE_PERCENT = _f("MAX_24H_CHANGE_PERCENT", 40)  # ignora lo que ya explotó
 
-SCAN_INTERVAL_SECONDS = int(os.getenv("SCAN_INTERVAL_SECONDS", "900"))
-TOP_GAINERS_COUNT = int(os.getenv("TOP_GAINERS_COUNT", "30"))
-CANDIDATE_POOL = int(os.getenv("CANDIDATE_POOL", "250"))
-ALERT_COOLDOWN_SECONDS = int(os.getenv("ALERT_COOLDOWN_SECONDS", "21600"))
+# --- Escaneo ---
+SCAN_INTERVAL_SECONDS = _i("SCAN_INTERVAL_SECONDS", 300)
+KLINE_INTERVAL = os.getenv("KLINE_INTERVAL", "5m")
+KLINE_LIMIT = _i("KLINE_LIMIT", 330)
+MAX_RPS = _f("MAX_RPS", 8)                           # límite de peticiones/seg a BingX
+WORKERS = _i("WORKERS", 6)
+
+# --- Puntuación / filtros ---
+MIN_SCORE = _f("MIN_SCORE", 65)
+MIN_REL_VOL = _f("MIN_REL_VOL", 2.0)                 # volumen reciente / mediana 24h (puerta dura)
+OI_LOOKBACK_MIN = _i("OI_LOOKBACK_MIN", 60)
+OI_MIN_HISTORY_MIN = _i("OI_MIN_HISTORY_MIN", 15)
+MAX_MOVE_1H_PERCENT = _f("MAX_MOVE_1H_PERCENT", 6)   # más que esto = "tarde", penaliza
+MAX_ALERTS_PER_SCAN = _i("MAX_ALERTS_PER_SCAN", 5)
+ALERT_COOLDOWN_SECONDS = _i("ALERT_COOLDOWN_SECONDS", 14400)
+
+# --- Niveles sugeridos ---
+SL_ATR_MULT = _f("SL_ATR_MULT", 3.0)
+TP1_R = _f("TP1_R", 1.5)
+TP2_R = _f("TP2_R", 3.0)
+
+# --- Seguimiento ---
+TRACKER_FILE = os.getenv("TRACKER_FILE", "/tmp/tracker.json")
+SUMMARY_INTERVAL_HOURS = _f("SUMMARY_INTERVAL_HOURS", 24)
+
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
-
-COINGECKO_BASE_URL = "https://api.coingecko.com/api/v3"
-DEXSCREENER_BASE_URL = "https://api.dexscreener.com/latest/dex"
