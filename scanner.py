@@ -157,4 +157,8 @@ def analyze(symbol: str, kl: List[Dict[str, float]], btc_kl: List[Dict[str, floa
         "oi_change": oi_chg, "funding": funding, "rs_btc": rs * 100,
         "sl": sl, "tp1": tp1, "tp2": tp2, "risk_pct": risk / price * 100,
         "late": late, "notes": notes,
+        # contexto para el módulo de confirmación
+        "alert_t": kl[-1]["t"], "alert_high": highs[-1], "alert_low": lows[-1],
+        "alert_close": price, "rng_hi": rng_hi, "rng_lo": rng_lo, "broke": broke,
+        "atr": atr_now, "base_vol": base,
     }

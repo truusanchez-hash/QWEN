@@ -50,3 +50,22 @@ TRACKER_FILE = os.getenv("TRACKER_FILE", "/tmp/tracker.json")
 SUMMARY_INTERVAL_HOURS = _f("SUMMARY_INTERVAL_HOURS", 24)
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+
+# --- Confirmación de entrada (v2.1) ---
+CONFIRM_MAX_WAIT_CANDLES = _i("CONFIRM_MAX_WAIT_CANDLES", 6)    # 6 velas de 5m = 30 min
+CONFIRM_STALE_CANDLES = _i("CONFIRM_STALE_CANDLES", 1)          # solo velas recién cerradas
+PULLBACK_TOL_ATR = _f("PULLBACK_TOL_ATR", 0.35)                 # tolerancia al tocar borde/EMA20
+CONT_MIN_REL_VOL = _f("CONT_MIN_REL_VOL", 1.5)                  # volumen mín. de la vela de continuación
+MAX_CHASE_ATR = _f("MAX_CHASE_ATR", 2.0)                        # no perseguir más de X ATR desde la alerta
+BTC_BLOCK_PERCENT = _f("BTC_BLOCK_PERCENT", 0.3)                # BTC 15m en contra > X% bloquea
+FUNDING_BLACKOUT_MIN = _i("FUNDING_BLACKOUT_MIN", 5)            # ± min alrededor de 00/08/16 UTC
+MAX_OPEN_ENTRIES = _i("MAX_OPEN_ENTRIES", 3)
+MAX_HOLD_HOURS = _f("MAX_HOLD_HOURS", 4)
+RISK_PER_TRADE_PERCENT = _f("RISK_PER_TRADE_PERCENT", 0.75)     # % de cuenta arriesgado
+MAX_RISK_PERCENT = _f("MAX_RISK_PERCENT", 3.0)                  # stop más ancho => tamaño a la mitad
+STRONG_SCORE = _f("STRONG_SCORE", 85)
+GOOD_SCORE = _f("GOOD_SCORE", 75)
+SEND_CANCEL_MESSAGES = _i("SEND_CANCEL_MESSAGES", 1)
+ALIGN_TO_CANDLE = _i("ALIGN_TO_CANDLE", 1)
+ALIGN_DELAY_SECONDS = _i("ALIGN_DELAY_SECONDS", 8)
+PENDING_FILE = os.getenv("PENDING_FILE", "/tmp/pending.json")

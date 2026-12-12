@@ -44,3 +44,13 @@ def pct_rank(series: Sequence[float], value: float) -> float:
         return 50.0
     below = sum(1 for x in series if x <= value)
     return 100.0 * below / len(series)
+
+
+def ema_series(xs: Sequence[float], n: int) -> List[float]:
+    if not xs:
+        return []
+    k = 2.0 / (n + 1)
+    out = [xs[0]]
+    for x in xs[1:]:
+        out.append(x * k + out[-1] * (1 - k))
+    return out
