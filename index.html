@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Bot de pumps · MEXC y BingX</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2317785a'/%3E%3Cpath d='M8 21l6-7 4 4 6-8' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <header class="top">
+        <div>
+            <h1>Bot de pumps</h1>
+            <p class="sub">Señales de MEXC y BingX con seguridad on-chain</p>
+        </div>
+        <p class="refresh" id="refresh" role="status">Cargando…</p>
+    </header>
+
+    <main>
+        <section class="strip" aria-label="Resumen">
+            <div class="cell">
+                <span class="num" id="s-total">–</span>
+                <span class="lbl">Señales guardadas</span>
+                <span class="note" id="s-total-note"></span>
+            </div>
+            <div class="cell">
+                <span class="num" id="s-hit">–</span>
+                <span class="lbl">Pumps que llegaron al objetivo</span>
+                <span class="note" id="s-hit-note"></span>
+            </div>
+            <div class="cell">
+                <span class="num" id="s-trust">–</span>
+                <span class="lbl">Trust Score medio</span>
+                <span class="note">de 100, solo tokens con contrato</span>
+            </div>
+            <div class="cell">
+                <span class="num" id="s-crit">–</span>
+                <span class="lbl">Riesgo crítico en 24 h</span>
+                <span class="note">honeypot, impuestos abusivos…</span>
+            </div>
+        </section>
+
+        <section aria-labelledby="h-signals">
+            <div class="bar">
+                <h2 id="h-signals">Últimas señales</h2>
+                <div class="filters">
+                    <label>Tipo
+                        <select id="f-kind">
+                            <option value="">Todos</option>
+                            <option value="PUMP">Pump confirmado</option>
+                            <option value="TRAMPA">Posible trampa</option>
+                            <option value="AGOTADO">Agotado</option>
+                            <option value="DEBIL">Sin confirmar</option>
+                        </select>
+                    </label>
+                    <label>Riesgo
+                        <select id="f-sev">
+                            <option value="">Todos</option>
+                            <option value="CRITICAL">Crítico</option>
+                            <option value="HIGH">Alto</option>
+                            <option value="MEDIUM">Medio</option>
+                            <option value="LOW">Bajo</option>
+                        </select>
+                    </label>
+                </div>
+            </div>
+
+            <div class="scroll">
+                <table id="signals">
+                    <thead>
+                        <tr>
+                            <th>Hora</th>
+                            <th>Token</th>
+                            <th>Tipo</th>
+                            <th class="r">Puntos</th>
+                            <th>Trust Score</th>
+                            <th>Riesgo</th>
+                            <th class="r">Precio</th>
+                            <th>A las 24 h</th>
+                            <th>Señales</th>
+                        </tr>
+                    </thead>
+                    <tbody id="rows"></tbody>
+                </table>
+            </div>
+            <p class="empty" id="empty" hidden>Todavía no hay señales con este filtro. Aparecerán cuando el bot detecte un pump o una trampa.</p>
+        </section>
+
+        <section aria-labelledby="h-results">
+            <h2 id="h-results">Resultados medidos</h2>
+            <p class="hint" id="results-hint"></p>
+            <div class="scroll">
+                <table id="results">
+                    <thead>
+                        <tr>
+                            <th>Tipo</th>
+                            <th class="r">Señales</th>
+                            <th class="r">Objetivo</th>
+                            <th class="r">Stop</th>
+                            <th class="r">Media 1 h</th>
+                            <th class="r">Media 4 h</th>
+                            <th class="r">Media 24 h</th>
+                            <th class="r">Máximo</th>
+                            <th class="r">Mínimo</th>
+                        </tr>
+                    </thead>
+                    <tbody id="results-rows"></tbody>
+                </table>
+            </div>
+            <p class="empty" id="results-empty" hidden>Se miden 24 horas después de cada señal. Los primeros resultados llegarán mañana.</p>
+        </section>
+
+        <section aria-labelledby="h-real">
+            <h2 id="h-real">Resultado realista</h2>
+            <p class="hint" id="real-hint"></p>
+            <div class="scroll">
+                <table id="real">
+                    <thead>
+                        <tr>
+                            <th>Tipo</th>
+                            <th class="r">Señales</th>
+                            <th class="r">Objetivo</th>
+                            <th class="r">Stop</th>
+                            <th class="r">Esperanza por operación</th>
+                            <th class="r">Media 24 h</th>
+                            <th class="r">BTC 24 h</th>
+                            <th class="r">Exceso vs BTC</th>
+                            <th class="r">Máximo a los</th>
+                            <th class="r">Mínimo a los</th>
+                        </tr>
+                    </thead>
+                    <tbody id="real-rows"></tbody>
+                </table>
+            </div>
+            <p class="empty" id="real-empty" hidden>Aún no hay señales medidas con este método. Llegan 24 horas después de cada aviso.</p>
+        </section>
+    </main>
+
+    <footer>Herramienta informativa, no es asesoramiento financiero. Muchos pumps se desploman en minutos.</footer>
+
+    <script src="/script.js"></script>
+</body>
+</html>

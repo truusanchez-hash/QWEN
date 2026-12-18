@@ -1,71 +1,73 @@
-"""Configuración centralizada (todo por variables de entorno)."""
+"""Configuración: se lee del archivo .env o de las variables de entorno (todo tiene valor por defecto)."""
 import os
 
+from dotenv import load_dotenv
 
-def _f(name, default):
-    return float(os.getenv(name, str(default)))
+load_dotenv()
 
+def _s(name: str, default: str = "") -> str:
+    return os.getenv(name, "").strip() or default
 
-def _i(name, default):
-    return int(float(os.getenv(name, str(default))))
+def _f(name: str, default: float) -> float:
+    return float(_s(name, str(default)))
 
+def _b(name: str, default: bool) -> bool:
+    return _s(name, str(default)).lower() in ("1", "true", "yes", "si", "sí")
 
-def _l(name, default):
-    return [s.strip().upper() for s in os.getenv(name, default).split(",") if s.strip()]
+TELEGRAM_BOT_TOKEN = _s("TELEGRAM_BOT_TOKEN")
+TELEGRAM_CHAT_ID = _s("TELEGRAM_CHAT_ID")
+COINGECKO_API_KEY = _s("COINGECKO_API_KEY")  # opcional, solo para mostrar market cap
+EXCHANGES = [e.strip() for e in _s("EXCHANGES", "mexc,bingx").lower().split(",") if e.strip()]
 
+# Qué monedas se analizan
+SCAN_INTERVAL_SECONDS = _f("SCAN_INTERVAL_SECONDS", 120)
+MIN_CHANGE_24H = _f("MIN_CHANGE_24H", 15)
+MIN_CHANGE_SHORT = _f("MIN_CHANGE_SHORT", 5)      # arrancada en pocos minutos
+SHORT_WINDOW_MINUTES = _f("SHORT_WINDOW_MINUTES", 10)
+MIN_VOLUME_USD = _f("MIN_VOLUME_USD", 1_000_000)
+MAX_CANDIDATES = int(_f("MAX_CANDIDATES", 25))
 
-# --- Telegram ---
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+# Cuándo es un pump confirmado o una trampa
+MIN_SCORE = _f("MIN_SCORE", 60)
+MIN_RVOL = _f("MIN_RVOL", 3)
+MIN_DEPTH_USD = _f("MIN_DEPTH_USD", 20_000)
+MAX_SPREAD_PCT = _f("MAX_SPREAD_PCT", 0.8)
+MAX_DROP_FROM_HIGH_PCT = _f("MAX_DROP_FROM_HIGH_PCT", 12)
+FUTURES_SPOT_RATIO = _f("FUTURES_SPOT_RATIO", 10)  # volumen futuros / spot a partir del cual se avisa
 
-# --- Universo ---
-TOP_SYMBOLS = _i("TOP_SYMBOLS", 150)                 # nº de perpetuos a escanear (por volumen 24h)
-MIN_QUOTE_VOLUME_USD = _f("MIN_QUOTE_VOLUME_USD", 3_000_000)
-EXCLUDE_SYMBOLS = _l("EXCLUDE_SYMBOLS", "BTC-USDT,ETH-USDT,USDC-USDT")
-MAX_24H_CHANGE_PERCENT = _f("MAX_24H_CHANGE_PERCENT", 40)  # ignora lo que ya explotó
+# Seguridad on-chain (DexScreener + GoPlus). Solo aplica a tokens que existen en un DEX EVM
+ONCHAIN_ENABLED = _b("ONCHAIN_ENABLED", True)
+DEX_PRICE_TOLERANCE_PCT = _f("DEX_PRICE_TOLERANCE_PCT", 25)  # el precio DEX debe parecerse al del exchange
+MIN_TRUST_SCORE = _f("MIN_TRUST_SCORE", 30)       # por debajo es TRAMPA (0 = desactivado)
+MAX_TAX_PCT = _f("MAX_TAX_PCT", 20)               # impuesto de venta a partir del cual es TRAMPA
+MIN_DEX_LIQUIDITY_USD = _f("MIN_DEX_LIQUIDITY_USD", 50_000)
+MIN_LIQ_MC_RATIO_PCT = _f("MIN_LIQ_MC_RATIO_PCT", 1)
+MAX_TOKEN_AGE_DAYS = _f("MAX_TOKEN_AGE_DAYS", 3)
 
-# --- Escaneo ---
-SCAN_INTERVAL_SECONDS = _i("SCAN_INTERVAL_SECONDS", 300)
-KLINE_INTERVAL = os.getenv("KLINE_INTERVAL", "5m")
-KLINE_LIMIT = _i("KLINE_LIMIT", 330)
-MAX_RPS = _f("MAX_RPS", 8)                           # límite de peticiones/seg a BingX
-WORKERS = _i("WORKERS", 6)
+# Avisos
+ALERT_TRAPS = _b("ALERT_TRAPS", False)
+COOLDOWN_HOURS = _f("COOLDOWN_HOURS", 6)
+REALERT_GAIN_PCT = _f("REALERT_GAIN_PCT", 15)
+SUMMARY_HOURS = _f("SUMMARY_HOURS", 4)
 
-# --- Puntuación / filtros ---
-MIN_SCORE = _f("MIN_SCORE", 65)
-MIN_REL_VOL = _f("MIN_REL_VOL", 2.0)                 # volumen reciente / mediana 24h (puerta dura)
-OI_LOOKBACK_MIN = _i("OI_LOOKBACK_MIN", 60)
-OI_MIN_HISTORY_MIN = _i("OI_MIN_HISTORY_MIN", 15)
-MAX_MOVE_1H_PERCENT = _f("MAX_MOVE_1H_PERCENT", 6)   # más que esto = "tarde", penaliza
-MAX_ALERTS_PER_SCAN = _i("MAX_ALERTS_PER_SCAN", 5)
-ALERT_COOLDOWN_SECONDS = _i("ALERT_COOLDOWN_SECONDS", 14400)
+# Medición de resultados
+TAKE_PROFIT_PCT = _f("TAKE_PROFIT_PCT", 10)
+STOP_LOSS_PCT = _f("STOP_LOSS_PCT", 5)
+# Medición realista: entras tarde (lees el aviso) y operar cuesta dinero. Son supuestos: ajústalos a tu caso.
+ENTRY_DELAY_MINUTES = _f("ENTRY_DELAY_MINUTES", 5)   # lo que tardas en ver el aviso y entrar
+FEE_PCT = _f("FEE_PCT", 0.1)                         # comisión por cada lado (compra y venta)
+SLIPPAGE_PCT = _f("SLIPPAGE_PCT", 0.2)               # deslizamiento por cada lado (libros finos)
+ROUND_TRIP_COST_PCT = round(2 * (FEE_PCT + SLIPPAGE_PCT), 6)   # coste total de entrar y salir
+LOG_LEVEL = _s("LOG_LEVEL", "INFO").upper()
 
-# --- Niveles sugeridos ---
-SL_ATR_MULT = _f("SL_ATR_MULT", 3.0)
-TP1_R = _f("TP1_R", 1.5)
-TP2_R = _f("TP2_R", 3.0)
+# Dashboard web (Railway pone PORT automáticamente)
+ENABLE_DASHBOARD = _b("ENABLE_DASHBOARD", True)
+HOST = _s("HOST", "0.0.0.0")
+PORT = int(_f("PORT", 8080))
+DASHBOARD_USER = _s("DASHBOARD_USER", "admin")
+DASHBOARD_PASSWORD = _s("DASHBOARD_PASSWORD")     # vacío = sin contraseña
+DASHBOARD_ROWS = int(_f("DASHBOARD_ROWS", 100))
 
-# --- Seguimiento ---
-TRACKER_FILE = os.getenv("TRACKER_FILE", "/tmp/tracker.json")
-SUMMARY_INTERVAL_HOURS = _f("SUMMARY_INTERVAL_HOURS", 24)
-
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
-
-# --- Confirmación de entrada (v2.1) ---
-CONFIRM_MAX_WAIT_CANDLES = _i("CONFIRM_MAX_WAIT_CANDLES", 6)    # 6 velas de 5m = 30 min
-CONFIRM_STALE_CANDLES = _i("CONFIRM_STALE_CANDLES", 1)          # solo velas recién cerradas
-PULLBACK_TOL_ATR = _f("PULLBACK_TOL_ATR", 0.35)                 # tolerancia al tocar borde/EMA20
-CONT_MIN_REL_VOL = _f("CONT_MIN_REL_VOL", 1.5)                  # volumen mín. de la vela de continuación
-MAX_CHASE_ATR = _f("MAX_CHASE_ATR", 2.0)                        # no perseguir más de X ATR desde la alerta
-BTC_BLOCK_PERCENT = _f("BTC_BLOCK_PERCENT", 0.3)                # BTC 15m en contra > X% bloquea
-FUNDING_BLACKOUT_MIN = _i("FUNDING_BLACKOUT_MIN", 5)            # ± min alrededor de 00/08/16 UTC
-MAX_OPEN_ENTRIES = _i("MAX_OPEN_ENTRIES", 3)
-MAX_HOLD_HOURS = _f("MAX_HOLD_HOURS", 4)
-RISK_PER_TRADE_PERCENT = _f("RISK_PER_TRADE_PERCENT", 0.75)     # % de cuenta arriesgado
-MAX_RISK_PERCENT = _f("MAX_RISK_PERCENT", 3.0)                  # stop más ancho => tamaño a la mitad
-STRONG_SCORE = _f("STRONG_SCORE", 85)
-GOOD_SCORE = _f("GOOD_SCORE", 75)
-SEND_CANCEL_MESSAGES = _i("SEND_CANCEL_MESSAGES", 1)
-ALIGN_TO_CANDLE = _i("ALIGN_TO_CANDLE", 1)
-ALIGN_DELAY_SECONDS = _i("ALIGN_DELAY_SECONDS", 8)
-PENDING_FILE = os.getenv("PENDING_FILE", "/tmp/pending.json")
+# Base de datos: en Railway se guarda en el volumen si existe (si no, se pierde en cada despliegue)
+_volume = _s("RAILWAY_VOLUME_MOUNT_PATH")
+DB_PATH = _s("DB_PATH") or (os.path.join(_volume, "bot_history.db") if _volume else "bot_history.db")

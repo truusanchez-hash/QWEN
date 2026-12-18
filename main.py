@@ -1,144 +1,127 @@
-"""Pre-Pump Scanner BingX v2.1 — candidato -> confirmación 5m -> ENTRADA CONFIRMADA (Telegram)."""
+"""Detector de pumps en MEXC y BingX. Solo avisa: no opera ni necesita claves de los exchanges."""
+import argparse
 import logging
+import os
+import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List
 
-import bingx_client as bx
-import confirm
-import scanner
-import telegram_notifier as tg
-import tracker
-from config import (
-    ALERT_COOLDOWN_SECONDS, ALIGN_DELAY_SECONDS, ALIGN_TO_CANDLE, CONFIRM_MAX_WAIT_CANDLES,
-    EXCLUDE_SYMBOLS, KLINE_INTERVAL, KLINE_LIMIT, LOG_LEVEL, MAX_24H_CHANGE_PERCENT,
-    MAX_ALERTS_PER_SCAN, MAX_OPEN_ENTRIES, MIN_QUOTE_VOLUME_USD, MIN_SCORE,
-    SCAN_INTERVAL_SECONDS, SEND_CANCEL_MESSAGES, TOP_SYMBOLS, WORKERS,
-)
+import alerts
+import database
+import detectors
+import exchanges
+from config import (ALERT_TRAPS, COOLDOWN_HOURS, ENABLE_DASHBOARD, LOG_LEVEL, PORT,
+                    REALERT_GAIN_PCT, SCAN_INTERVAL_SECONDS, SUMMARY_HOURS)
 
-logging.basicConfig(level=getattr(logging, LOG_LEVEL.upper(), logging.INFO),
-                    format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
-logger = logging.getLogger("main")
+logger = logging.getLogger("bot")
 
-_last_alert: Dict[str, float] = {}
+def in_cooldown(s: dict) -> bool:
+    """No repite la misma moneda, salvo que haya seguido subiendo con fuerza."""
+    last = database.last_signal(s["base"], s["kind"])
+    if not last:
+        return False
+    ts, price = last
+    return time.time() - ts < COOLDOWN_HOURS * 3600 and s["price"] < price * (1 + REALERT_GAIN_PCT / 100)
 
-
-def build_universe(tickers: List[Dict[str, Any]]) -> List[str]:
-    rows = []
-    for t in tickers:
-        sym = t.get("symbol", "")
-        if not sym.endswith("-USDT") or sym.upper() in EXCLUDE_SYMBOLS:
-            continue
-        qv = bx._f(t.get("quoteVolume"))
-        chg = abs(bx._f(t.get("priceChangePercent")))
-        if qv < MIN_QUOTE_VOLUME_USD or chg > MAX_24H_CHANGE_PERCENT:
-            continue
-        rows.append((qv, sym))
-    rows.sort(reverse=True)
-    return [s for _, s in rows[:TOP_SYMBOLS]]
-
-
-def process_pending(btc_kl: List[Dict[str, float]], prices: Dict[str, float]) -> None:
-    """Evalúa cada candidato pendiente con las velas cerradas posteriores a la alerta."""
-    for sym, p in list(confirm.PENDING.items()):
-        try:
-            kl = bx.get_klines(sym, KLINE_INTERVAL, KLINE_LIMIT)
-            status, info = confirm.check(p, kl, btc_kl, time.time())
-            if status == "wait":
-                continue
-            confirm.drop(sym)
-            if status == "confirmed":
-                if tracker.sl_blocked(sym) or tracker.has_open(sym) or tracker.open_entries() >= MAX_OPEN_ENTRIES:
-                    tracker.count("bloqueadas")
-                    logger.info(f"⛔ {sym} confirmada pero bloqueada (revancha/posición abierta/máx. abiertas)")
-                    continue
-                entry = confirm.build_entry(p, info, prices.get(sym))
-                if tg.send_entry(entry):
-                    tracker.add(entry, "ENTRADA")
-                    tracker.count("confirmadas")
-                    logger.info(f"✅ ENTRADA {entry['side']} {sym} ({entry['kind']})")
-            else:
-                tracker.count("canceladas" if status == "cancel" else "expiradas")
-                logger.info(f"{status.upper()} {sym}: {info['reason']}")
-                if SEND_CANCEL_MESSAGES:
-                    tg.send_cancel(sym, p["side"], status, info["reason"])
-        except Exception as e:
-            logger.error(f"Error en pendiente {sym}: {e}")
-
-
-def scan_once() -> None:
-    t0 = time.time()
-    tickers = bx.get_tickers()
+def scan(clients: dict, history, dry_run: bool = False) -> list:
+    tickers = exchanges.fetch_tickers(clients)
     if not tickers:
-        logger.warning("Sin tickers de BingX; reintento en el próximo ciclo")
-        return
-    prices = {t["symbol"]: bx._f(t.get("lastPrice")) for t in tickers if t.get("symbol")}
-    tracker.update(prices)
-
-    btc_kl = bx.get_klines("BTC-USDT", KLINE_INTERVAL, KLINE_LIMIT)
-    process_pending(btc_kl, prices)
-
-    universe = build_universe(tickers)
-    funding = bx.get_funding_all()
-    logger.info(f"🔄 Escaneando {len(universe)} perpetuos · {len(confirm.PENDING)} candidatos pendientes")
-
-    def fetch(sym: str):
-        return sym, bx.get_klines(sym, KLINE_INTERVAL, KLINE_LIMIT), bx.get_open_interest(sym)
-
-    now = time.time()
-    results: List[Dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
-        for sym, kl, oi in ex.map(fetch, universe):
-            try:
-                scanner.record_oi(sym, now, oi)
-                r = scanner.analyze(sym, kl, btc_kl, funding.get(sym), now)
-                if r:
-                    results.append(r)
-            except Exception as e:
-                logger.error(f"Error analizando {sym}: {e}")
-
-    results.sort(key=lambda r: r["score"], reverse=True)
-    top = ", ".join(f"{r['symbol'].replace('-USDT', '')}:{r['score']:.0f}" for r in results[:5]) or "—"
-    logger.info(f"📊 {len(results)} con volumen anómalo | top: {top}")
-
-    sent = 0
-    for r in results:
-        if sent >= MAX_ALERTS_PER_SCAN or r["score"] < MIN_SCORE:
-            break
-        sym = r["symbol"]
-        if sym in confirm.PENDING or tracker.has_open(sym) or tracker.sl_blocked(sym):
-            continue
-        if now - _last_alert.get(sym, 0) < ALERT_COOLDOWN_SECONDS:
-            continue
-        if tg.send_candidate(r, CONFIRM_MAX_WAIT_CANDLES):
-            _last_alert[sym] = time.time()
-            confirm.add_pending(r)
-            tracker.add(r, "ALERTA")
-            tracker.count("alertas")
-            sent += 1
-            time.sleep(1)
-    logger.info(f"✅ Ciclo en {time.time() - t0:.0f}s · {sent} candidatos nuevos")
-
-
-def main() -> None:
-    tracker.load()
-    confirm.load()
-    tg.send_startup(f"Universo {TOP_SYMBOLS} perpetuos · ciclo {SCAN_INTERVAL_SECONDS}s · score mín {MIN_SCORE:.0f} · "
-                    f"confirmación {CONFIRM_MAX_WAIT_CANDLES * 5} min · el OI necesita ~15 min de historial tras cada arranque")
-    while True:
-        t = time.time()
+        logger.error("Sin datos de MEXC ni BingX: revisa la conexión a internet.")
+    candidates = detectors.select_candidates(tickers, history)
+    logger.info(f"{len(tickers)} mercados revisados · {len(candidates)} candidatas")
+    caps = exchanges.market_caps({base: main.price for base, main, _, _ in candidates})
+    signals = []
+    for candidate in candidates:
         try:
-            scan_once()
-        except KeyboardInterrupt:
-            break
+            signal = detectors.analyze(clients, candidate, caps.get(candidate[0]))
         except Exception as e:
-            logger.exception(f"Error crítico: {e}")
-        if ALIGN_TO_CANDLE:   # despierta justo tras el cierre de la vela de 5m
-            wait = SCAN_INTERVAL_SECONDS - (time.time() % SCAN_INTERVAL_SECONDS) + ALIGN_DELAY_SECONDS
-        else:
-            wait = SCAN_INTERVAL_SECONDS - (time.time() - t)
-        time.sleep(max(5, wait))
+            logger.warning(f"{candidate[0]}: {type(e).__name__}: {str(e)[:150]}")
+            continue
+        if signal:
+            signals.append(signal)
+    signals.sort(key=lambda s: s["score"], reverse=True)
+    if dry_run:
+        return signals
+    for s in signals:
+        if s["kind"] not in ("PUMP", "TRAMPA") or in_cooldown(s):
+            continue
+        if s["kind"] == "TRAMPA" and not ALERT_TRAPS:
+            database.save_signal(s)  # no se avisa, pero se mide para comprobar el filtro
+        elif alerts.send(alerts.format_signal(s)):
+            database.save_signal(s)
+            logger.info(f"Aviso enviado: {s['base']} ({s['kind']}, {s['score']})")
+    return signals
 
+def start_dashboard() -> str:
+    """Arranca el dashboard en un hilo aparte. Si falla, el bot sigue funcionando. Devuelve su URL pública."""
+    if not ENABLE_DASHBOARD:
+        return ""
+    try:
+        import dashboard
+        threading.Thread(target=dashboard.run, daemon=True, name="dashboard").start()
+    except Exception:
+        logger.exception("No se pudo arrancar el dashboard (el bot continúa sin él)")
+        return ""
+    domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()  # Railway la define al generar un dominio
+    return f"https://{domain}" if domain else f"http://localhost:{PORT}"
+
+def main():
+    parser = argparse.ArgumentParser(description="Detector de pumps en MEXC y BingX")
+    parser.add_argument("--once", action="store_true", help="un escaneo por pantalla, sin Telegram")
+    parser.add_argument("--stats", action="store_true", help="resultados de las señales pasadas")
+    parser.add_argument("--grid", action="store_true",
+                        help="prueba otras combinaciones objetivo/stop con las señales guardadas (sin red)")
+    parser.add_argument("--backfill", action="store_true",
+                        help="completa los datos realistas de señales antiguas y muestra los resultados")
+    args = parser.parse_args()
+    logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(message)s",
+                        stream=sys.stdout)  # Railway marca como error todo lo que sale por stderr
+
+    database.init_db()
+    clients = exchanges.create_clients()
+    history = detectors.PriceHistory()
+
+    if args.stats:
+        database.evaluate_pending(clients)
+        print(alerts.plain(database.stats()))
+        return
+    if args.grid:
+        for kind in ("PUMP", "TRAMPA"):
+            print(database.grid_report(kind), end="\n\n")
+        return
+    if args.backfill:
+        print(f"{database.backfill(clients, limit=1000)} señales antiguas completadas")
+        print(alerts.plain(database.stats()))
+        return
+    if args.once:
+        signals = scan(clients, history, dry_run=True)
+        for s in signals:
+            print(alerts.plain(alerts.format_signal(s)), end="\n\n")
+        if not signals:
+            print("No hay candidatas ahora mismo.")
+        return
+    dashboard_url = start_dashboard()
+    if not alerts.send(alerts.startup_message(dashboard_url)):
+        raise SystemExit("Telegram no funciona: revisa TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID")
+
+    next_eval = next_summary = 0
+    while True:
+        started = time.time()
+        try:
+            signals = scan(clients, history)
+            if started >= next_eval:
+                database.evaluate_pending(clients)
+                database.backfill(clients)  # completa de a poco las señales medidas con el método antiguo
+                next_eval = started + 1800
+            if SUMMARY_HOURS and started >= next_summary:
+                alerts.send(alerts.format_summary(signals, database.stats()))
+                next_summary = started + SUMMARY_HOURS * 3600
+        except Exception:
+            logger.exception("Error en el escaneo")
+        time.sleep(max(10, SCAN_INTERVAL_SECONDS - (time.time() - started)))
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("Bot detenido.")

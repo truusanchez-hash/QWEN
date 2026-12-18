@@ -1,0 +1,59 @@
+# ---------- Obligatorio ----------
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CHAT_ID=
+
+# Opcional: clave Demo gratuita de CoinGecko (solo para mostrar el market cap)
+COINGECKO_API_KEY=
+EXCHANGES=mexc,bingx
+
+# ---------- Qué monedas se analizan ----------
+SCAN_INTERVAL_SECONDS=120
+MIN_CHANGE_24H=15
+MIN_CHANGE_SHORT=5
+SHORT_WINDOW_MINUTES=10
+MIN_VOLUME_USD=1000000
+MAX_CANDIDATES=25
+
+# ---------- Cuándo es pump confirmado o trampa ----------
+MIN_SCORE=60
+MIN_RVOL=3
+MIN_DEPTH_USD=20000
+MAX_SPREAD_PCT=0.8
+MAX_DROP_FROM_HIGH_PCT=12
+FUTURES_SPOT_RATIO=10
+
+# ---------- Seguridad on-chain (DexScreener + GoPlus) ----------
+ONCHAIN_ENABLED=true
+DEX_PRICE_TOLERANCE_PCT=25
+MIN_TRUST_SCORE=30
+MAX_TAX_PCT=20
+MIN_DEX_LIQUIDITY_USD=50000
+MIN_LIQ_MC_RATIO_PCT=1
+MAX_TOKEN_AGE_DAYS=3
+
+# ---------- Avisos ----------
+ALERT_TRAPS=false
+COOLDOWN_HOURS=6
+REALERT_GAIN_PCT=15
+SUMMARY_HOURS=4
+
+# ---------- Medición de resultados ----------
+TAKE_PROFIT_PCT=10
+STOP_LOSS_PCT=5
+# Medición realista: minutos que tardas en entrar tras el aviso y costes por cada lado (en %)
+ENTRY_DELAY_MINUTES=5
+FEE_PCT=0.1
+SLIPPAGE_PCT=0.2
+LOG_LEVEL=INFO
+
+# ---------- Dashboard web ----------
+ENABLE_DASHBOARD=true
+# Railway define PORT solo. En local el dashboard queda en http://localhost:8080
+PORT=8080
+# Si publicas el dashboard en Internet, pon una contraseña (usuario: admin)
+DASHBOARD_USER=admin
+DASHBOARD_PASSWORD=
+
+# ---------- Base de datos ----------
+# En Railway no hace falta: usa el volumen automáticamente si lo creas.
+# DB_PATH=bot_history.db

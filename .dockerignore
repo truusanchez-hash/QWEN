@@ -1,0 +1,10 @@
+.git
+.env
+.venv
+venv
+__pycache__
+*.pyc
+*.db
+*.db-*
+*.log
+test_core.py

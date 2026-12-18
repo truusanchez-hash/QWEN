@@ -1,169 +1,176 @@
-"""Detección de monedas con subidas sospechosas (liquidez, futuros, honeypot)."""
-import logging
-from typing import Any, Dict, List, Optional
+"""Selección de candidatas, indicadores y puntuación de pumps."""
+import time
+from collections import defaultdict, deque
+from statistics import median
 
-import requests
+import exchanges
+import onchain
+from config import (FUTURES_SPOT_RATIO, MAX_CANDIDATES, MAX_DROP_FROM_HIGH_PCT, MAX_SPREAD_PCT,
+                    MIN_CHANGE_24H, MIN_CHANGE_SHORT, MIN_DEPTH_USD, MIN_RVOL, MIN_SCORE,
+                    MIN_VOLUME_USD, ONCHAIN_ENABLED, SHORT_WINDOW_MINUTES)
 
-from config import (
-    CANDIDATE_POOL, COINGECKO_API_KEY, COINGECKO_BASE_URL, DEXSCREENER_BASE_URL,
-    FUTURES_SPOT_RATIO_THRESHOLD, MAX_LIQUIDITY_RATIO, MAX_LIQUIDITY_USD,
-    MAX_SELL_TAX_PERCENT, MIN_GAIN_PERCENT, MIN_MARKET_CAP, TOP_GAINERS_COUNT,
-)
+class PriceHistory:
+    """Recuerda precios recientes para cazar arrancadas antes de que el cambio 24h sea grande."""
 
-logger = logging.getLogger(__name__)
+    def __init__(self):
+        self._data = defaultdict(deque)
 
-EMPTY_DEX = {"liquidity_usd": 0.0, "volume_24h": 0.0, "top_pair_url": None,
-             "chain": None, "contract_address": None}
+    def move(self, t, now: float) -> float:
+        q = self._data[(t.exchange, t.market, t.symbol)]
+        q.append((now, t.price))
+        while now - q[0][0] > SHORT_WINDOW_MINUTES * 60:
+            q.popleft()
+        return (t.price / q[0][1] - 1) * 100
 
+def select_candidates(tickers: list, history: PriceHistory, now: float = None) -> list:
+    """Devuelve (base, mercado principal, mercados del mismo token, movimiento corto %)."""
+    now = now or time.time()
+    groups, moves = defaultdict(list), {}
+    for t in tickers:
+        moves[id(t)] = history.move(t, now)
+        groups[t.base].append(t)
+    found = []
+    for base, group in groups.items():
+        main = max(group, key=lambda t: t.volume_usd)
+        move = moves[id(main)]
+        if main.volume_usd >= MIN_VOLUME_USD and (main.change_24h >= MIN_CHANGE_24H or move >= MIN_CHANGE_SHORT):
+            same = [t for t in group if abs(t.price / main.price - 1) < 0.05]  # descarta homónimos
+            found.append((base, main, same, move))
+    found.sort(key=lambda c: max(c[1].change_24h, c[3] * 4), reverse=True)
+    return found[:MAX_CANDIDATES]
 
-def _cg_headers() -> Dict[str, str]:
-    headers = {"Accept": "application/json"}
-    if COINGECKO_API_KEY:
-        headers["x-cg-demo-api-key"] = COINGECKO_API_KEY
-    return headers
+def indicators(m5: list, h1: list) -> dict:
+    """m5: velas de 5 min (3 h). h1: velas de 1 h (hasta 200)."""
+    last = m5[-1][4]
+    usd = lambda c: c[5] * c[4]
+    recent = m5[-12:]
+    baseline = median(usd(c) for c in h1[:-1]) if len(h1) >= 25 else 0
 
-
-def get_top_gainers() -> List[Dict[str, Any]]:
-    """CoinGecko no permite ordenar por % de cambio: se piden las top N por
-    volumen y se ordenan localmente por subida 24h."""
-    url = f"{COINGECKO_BASE_URL}/coins/markets"
-    params = {
-        "vs_currency": "usd",
-        "order": "volume_desc",
-        "per_page": min(CANDIDATE_POOL, 250),
-        "page": 1,
-        "sparkline": "false",
-        "price_change_percentage": "24h",
-    }
-    try:
-        r = requests.get(url, params=params, headers=_cg_headers(), timeout=20)
-        r.raise_for_status()
-        coins = r.json()
-        coins = [c for c in coins if (c.get("price_change_percentage_24h") or 0) > 0]
-        coins.sort(key=lambda c: c.get("price_change_percentage_24h") or 0, reverse=True)
-        return coins[:TOP_GAINERS_COUNT]
-    except Exception as e:
-        logger.error(f"Error CoinGecko: {e}")
-        return []
-
-
-def get_dex_liquidity(symbol: str) -> Dict[str, Any]:
-    url = f"{DEXSCREENER_BASE_URL}/search?q={symbol}"
-    try:
-        r = requests.get(url, timeout=10)
-        r.raise_for_status()
-        pairs = r.json().get("pairs") or []
-        pairs = [
-            p for p in pairs
-            if (p.get("baseToken") or {}).get("symbol", "").upper() == symbol
-            and (p.get("liquidity") or {}).get("usd")
-        ]
-        if not pairs:
-            return dict(EMPTY_DEX)
-        pairs.sort(key=lambda p: p["liquidity"]["usd"], reverse=True)
-        top5 = pairs[:5]
-        top = top5[0]
-        return {
-            "liquidity_usd": sum(p["liquidity"]["usd"] for p in top5),
-            "volume_24h": sum((p.get("volume") or {}).get("h24", 0) or 0 for p in top5),
-            "top_pair_url": top.get("url"),
-            "chain": top.get("chainId"),
-            "contract_address": (top.get("baseToken") or {}).get("address"),
-        }
-    except Exception as e:
-        logger.error(f"Error DexScreener para {symbol}: {e}")
-        return dict(EMPTY_DEX)
-
-
-def check_honeypot(contract_address: Optional[str], chain: Optional[str]) -> Dict[str, Any]:
-    if not contract_address or not chain:
-        return {"is_honeypot": None, "sell_tax": 0.0, "buy_tax": 0.0}
-    chain_ids = {"ethereum": 1, "bsc": 56, "base": 8453, "arbitrum": 42161, "polygon": 137}
-    chain_id = chain_ids.get(chain.lower())
-    if not chain_id:
-        return {"is_honeypot": None, "sell_tax": 0.0, "buy_tax": 0.0}
-    url = f"https://api.honeypot.is/v2/IsHoneypot?address={contract_address}&chainID={chain_id}"
-    try:
-        r = requests.get(url, timeout=10)
-        r.raise_for_status()
-        data = r.json()
-        sim = data.get("simulationResult") or {}
-        return {
-            "is_honeypot": (data.get("honeypotResult") or {}).get("isHoneypot"),
-            "buy_tax": float(sim.get("buyTax") or 0),    # en %
-            "sell_tax": float(sim.get("sellTax") or 0),  # en %
-        }
-    except Exception as e:
-        logger.error(f"Error honeypot check: {e}")
-        return {"is_honeypot": None, "sell_tax": 0.0, "buy_tax": 0.0}
-
-
-def get_futures_volume(symbol: str) -> float:
-    url = f"https://fapi.binance.com/fapi/v1/ticker/24hr?symbol={symbol}USDT"
-    try:
-        r = requests.get(url, timeout=8)
-        if r.status_code != 200:
-            return 0.0
-        return float(r.json().get("quoteVolume", 0))
-    except Exception:
-        return 0.0
-
-
-def analyze_coin(coin: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    symbol = (coin.get("symbol") or "").upper()
-    name = coin.get("name", "")
-    price_change = coin.get("price_change_percentage_24h") or 0
-    market_cap = coin.get("market_cap") or 0
-    if price_change < MIN_GAIN_PERCENT or market_cap < MIN_MARKET_CAP:
-        return None
-
-    logger.info(f"🔍 Analizando {symbol} (+{price_change:.1f}%, MC ${market_cap:,.0f})")
-    dex = get_dex_liquidity(symbol)
-    liquidity = dex["liquidity_usd"]
-    has_dex = liquidity > 0
-    ratio = liquidity / market_cap if market_cap > 0 else 0
-
-    futures_vol = get_futures_volume(symbol)
-    spot_vol = dex["volume_24h"] or (coin.get("total_volume") or 0)
-    futures_ratio = futures_vol / spot_vol if spot_vol > 0 else 0
-
-    hp = check_honeypot(dex["contract_address"], dex["chain"])
-
-    flags: List[str] = []
-    severity = "LOW"
-    rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
-
-    def bump(level: str):
-        nonlocal severity
-        if rank[level] > rank[severity]:
-            severity = level
-
-    if has_dex and liquidity <= MAX_LIQUIDITY_USD:
-        flags.append(f"💧 Liquidez baja: ${liquidity:,.0f}")
-        bump("HIGH")
-    if has_dex and ratio <= MAX_LIQUIDITY_RATIO:
-        flags.append(f"⚠️ Ratio Liq/MC: {ratio * 100:.2f}%")
-        bump("HIGH" if ratio < 0.02 else "MEDIUM")
-    if futures_ratio > FUTURES_SPOT_RATIO_THRESHOLD:
-        flags.append(f"📊 Futuros {futures_ratio:.1f}x mayor que spot")
-        bump("HIGH")
-    if hp.get("is_honeypot"):
-        flags.append("🍯 ¡HONEYPOT DETECTADO!")
-        bump("CRITICAL")
-    if hp.get("sell_tax", 0) > MAX_SELL_TAX_PERCENT:
-        flags.append(f"💸 Impuesto venta: {hp['sell_tax']:.1f}%")
-        bump("HIGH")
-
-    if not flags:
-        logger.info(f"✅ {symbol} pasa los filtros.")
-        return None
-
+    flow = volume = 0.0
+    for _, _, high, low, close, vol in recent:
+        if high > low:
+            flow += ((close - low) - (high - close)) / (high - low) * vol
+            volume += vol
+    _, o, h, l, c, _ = max(recent, key=lambda k: k[5])  # vela con más volumen
+    total = sum(k[5] for k in m5)
+    vwap = sum((k[2] + k[3] + k[4]) / 3 * k[5] for k in m5) / total if total else last
+    top = max(k[2] for k in h1[-24:] + recent)
+    window = h1[-15:]
+    ranges = [max(k[2] - k[3], abs(k[2] - p[4]), abs(k[3] - p[4])) for p, k in zip(window, window[1:])]
     return {
-        "alert": True, "severity": severity, "symbol": symbol, "name": name,
-        "price_change": price_change, "market_cap": market_cap,
-        "liquidity_usd": liquidity, "liquidity_ratio": ratio,
-        "futures_volume": futures_vol, "spot_volume": spot_vol,
-        "futures_ratio": futures_ratio, "honeypot": hp,
-        "chain": dex["chain"], "contract": dex["contract_address"],
-        "pair_url": dex["top_pair_url"], "flags": flags,
+        "price": last,
+        "chg_15m": (last / m5[-4][4] - 1) * 100,
+        "chg_1h": (last / m5[-13][4] - 1) * 100,
+        "rvol": sum(map(usd, recent)) / baseline if baseline else None,  # volumen 1h vs normal
+        "from_high": (last / top - 1) * 100,
+        "vs_vwap": (last / vwap - 1) * 100,
+        "cmf": flow / volume if volume else 0.0,  # >0 compras, <0 ventas
+        "rejection": h > l and (h - max(o, c)) / (h - l) > 0.6,
+        "atr_pct": sum(ranges) / len(ranges) / last * 100 if ranges else None,
+        "new_listing": len(h1) < 168,
     }
+
+def _clamp(x: float) -> float:
+    return max(0.0, min(1.0, x))
+
+def evaluate(ind: dict, book: dict, change_24h: float, volume_usd: float, funding, confirmed: bool):
+    """Devuelve (puntuación 0-100, tipo, riesgos graves, avisos)."""
+    depth = min(book["bid_usd"], book["ask_usd"])
+    both = book["bid_usd"] + book["ask_usd"]
+    buy_share = book["bid_usd"] / both if both else 0
+    rvol = ind["rvol"] or 0
+    score = round(
+        30 * _clamp(rvol / 8)
+        + 15 * _clamp(ind["chg_1h"] / 8)
+        + 10 * _clamp(ind["chg_15m"] / 3)
+        + (10 if ind["from_high"] > -3 else 5 if ind["from_high"] > -7 else 0)
+        + 15 * _clamp(ind["cmf"] / 0.3)
+        + 10 * _clamp((buy_share - 0.5) / 0.15)
+        + (10 if confirmed else 0))
+
+    risks = []
+    if depth < MIN_DEPTH_USD:
+        risks.append(f"Libro muy fino: ${depth:,.0f} a ±2%")
+    if book["spread_pct"] > MAX_SPREAD_PCT:
+        risks.append(f"Spread ancho: {book['spread_pct']:.2f}%")
+    if ind["rejection"] and ind["cmf"] < 0:
+        risks.append("Rechazo con volumen (mecha superior larga)")
+    faded = ind["from_high"] < -MAX_DROP_FROM_HIGH_PCT
+
+    warnings = []
+    if faded:
+        warnings.append(f"Ya cae {-ind['from_high']:.0f}% desde el máximo")
+    if change_24h > 100:
+        warnings.append("Muy extendido: más de 100% en 24h")
+    if funding and funding > 0.001:
+        warnings.append(f"Longs saturados: funding {funding * 100:.2f}%")
+    if ind["new_listing"]:
+        warnings.append("Listada hace menos de 7 días")
+    if ind["cmf"] < 0:
+        warnings.append("Presión vendedora en la última hora")
+    if depth and volume_usd / depth > 500:
+        warnings.append("Volumen 24h desproporcionado al libro: posible volumen inflado")
+
+    if risks:
+        kind = "TRAMPA"
+    elif faded:
+        kind = "AGOTADO"
+    elif score >= MIN_SCORE and rvol >= MIN_RVOL and ind["chg_1h"] > 0:
+        kind = "PUMP"
+    else:
+        kind = "DEBIL"
+    return score, kind, risks, warnings
+
+def apply_onchain(sig: dict):
+    """Añade liquidez DEX y seguridad del contrato. Un riesgo grave convierte el PUMP en TRAMPA."""
+    oc = onchain.lookup(sig["base"], sig["main"].price, sig["market_cap"])
+    sig["onchain"] = oc
+    if not oc:
+        return
+    sig["trust_score"] = oc["trust_score"]
+    risks, warnings, sig["critical"] = onchain.assess(oc)
+    sig["risks"] += risks
+    sig["warnings"] += warnings
+    if risks:
+        sig["kind"] = "TRAMPA"
+
+def severity(sig: dict) -> str:
+    """LOW / MEDIUM / HIGH / CRITICAL según riesgos, avisos y Trust Score."""
+    trust = sig.get("trust_score")
+    if sig.get("critical"):
+        return "CRITICAL"
+    if sig["risks"] or (trust is not None and trust < 50):
+        return "HIGH"
+    if len(sig["warnings"]) >= 2 or (trust is not None and trust < 70):
+        return "MEDIUM"
+    return "LOW"
+
+def analyze(clients: dict, candidate: tuple, market_cap=None):
+    base, main, same, move = candidate
+    client = clients[main.exchange]
+    m5 = exchanges.candles(client, main.symbol, "5m", 36)
+    h1 = exchanges.candles(client, main.symbol, "1h", 200)
+    if len(m5) < 13 or len(h1) < 2:
+        return None
+    book = exchanges.order_book(client, main.symbol)
+    if not book:
+        return None
+    swap = main if main.market == "swap" else next((t for t in same if t.market == "swap"), None)
+    funding = exchanges.funding_rate(clients[swap.exchange], swap.symbol) if swap else None
+    ind = indicators(m5, h1)
+    confirmed = len({t.exchange for t in same if t.volume_usd >= MIN_VOLUME_USD / 4}) > 1
+    score, kind, risks, warnings = evaluate(ind, book, main.change_24h, main.volume_usd, funding, confirmed)
+    spot_vol = sum(t.volume_usd for t in same if t.market == "spot")
+    swap_vol = sum(t.volume_usd for t in same if t.market == "swap")
+    fut_ratio = swap_vol / spot_vol if spot_vol and swap_vol else None
+    if fut_ratio and fut_ratio > FUTURES_SPOT_RATIO:
+        warnings.append(f"Futuros mueven {fut_ratio:.0f}x el volumen spot: subida muy apalancada")
+    sig = {**ind, **book, "base": base, "main": main, "markets": same, "move": move,
+           "change_24h": main.change_24h, "volume_usd": main.volume_usd, "funding": funding,
+           "market_cap": market_cap, "confirmed": confirmed, "score": score, "kind": kind,
+           "risks": risks, "warnings": warnings, "fut_ratio": fut_ratio,
+           "onchain": None, "trust_score": None, "critical": False}
+    if ONCHAIN_ENABLED and kind in ("PUMP", "TRAMPA"):  # solo las que pueden generar aviso
+        apply_onchain(sig)
+    sig["severity"] = severity(sig)
+    return sig
